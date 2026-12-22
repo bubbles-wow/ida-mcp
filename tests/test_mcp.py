@@ -283,7 +283,7 @@ def test_mcp_recognizes_consumer_gui_provider(tmp_path: Path) -> None:
     assert mcp_api._declares_nexus_gui_provider(plugin_dir, "ida-chat") is False
 
 
-def test_mcp_execute_owns_autoanalysis_policy(monkeypatch) -> None:
+def test_mcp_execute_does_not_wait_for_autoanalysis(monkeypatch) -> None:
     class FakeManager:
         def __init__(self) -> None:
             self.calls: list[tuple[object, ...]] = []
@@ -292,14 +292,6 @@ def test_mcp_execute_owns_autoanalysis_policy(monkeypatch) -> None:
             self.calls.append(("resolve_instance_id", instance_id))
             assert instance_id is not None
             return instance_id
-
-        def ensure_autoanalysis(
-            self,
-            instance_id: str | None,
-            *,
-            operation_id: str | None = None,
-        ) -> None:
-            self.calls.append(("ensure_autoanalysis", instance_id, operation_id))
 
         def execute_python(
             self,
@@ -345,12 +337,11 @@ def test_mcp_execute_owns_autoanalysis_policy(monkeypatch) -> None:
         "stderr": "",
     }
     assert manager.calls[0] == ("resolve_instance_id", "test-instance")
-    operation_id = manager.calls[1][2]
+    operation_id = manager.calls[1][4]
     assert isinstance(operation_id, str) and len(operation_id) == 32
     tool_call = next(fields for event, fields in trace_records if event == "tool_call")
     assert operation_id == tool_call["call_id"]
     assert manager.calls[1:] == [
-        ("ensure_autoanalysis", "test-instance", operation_id),
         (
             "execute_python",
             "lambda: 1",
@@ -367,7 +358,7 @@ def test_mcp_execute_honors_cancellation_notification(monkeypatch) -> None:
         def __init__(self) -> None:
             self.started = threading.Event()
             self.release = threading.Event()
-            self.executed = threading.Event()
+            self.operation_id: str | None = None
             self.cancel_calls: list[tuple[str, str]] = []
 
         @staticmethod
@@ -375,21 +366,19 @@ def test_mcp_execute_honors_cancellation_notification(monkeypatch) -> None:
             assert instance_id is not None
             return instance_id
 
-        def ensure_autoanalysis(
+        def execute_python(
             self,
+            _code: str,
             _instance_id: str | None,
+            timeout: float | None = None,
             *,
             operation_id: str | None = None,
-        ) -> None:
-            assert operation_id is not None
+            **_kwargs,
+        ) -> dict[str, object]:
+            self.operation_id = operation_id
             self.started.set()
             assert self.release.wait(2)
-            # Successful completion races with the accepted cancellation. User
-            # code must still not start after the MCP request was cancelled.
-
-        def execute_python(self, *_args, **_kwargs):
-            self.executed.set()
-            raise AssertionError("execution should not follow cancelled analysis")
+            return {"result": None, "stdout": "", "stderr": ""}
 
         def cancel_operation(self, instance_id: str, operation_id: str) -> bool:
             self.cancel_calls.append((instance_id, operation_id))
@@ -435,12 +424,13 @@ def test_mcp_execute_honors_cancellation_notification(monkeypatch) -> None:
 
     assert not thread.is_alive()
     assert result["response"] is None
-    assert not manager.executed.is_set()
     assert manager.cancel_calls
     assert {instance for instance, _operation in manager.cancel_calls} == {
         "test-instance"
     }
-    assert len({operation for _instance, operation in manager.cancel_calls}) == 1
+    assert {operation for _instance, operation in manager.cancel_calls} == {
+        manager.operation_id
+    }
 
 
 def test_cancelling_queued_mcp_execution_does_not_cancel_running_request(
@@ -592,10 +582,7 @@ def test_mcp_execute_schema_exposes_numeric_timeout_default() -> None:
 
     assert timeout_schema == {
         "type": "number",
-        "description": (
-            "Python execution timeout in seconds. This does not include the separate "
-            "initial autoanalysis wait."
-        ),
+        "description": "Python execution timeout in seconds.",
         "default": 360,
     }
 

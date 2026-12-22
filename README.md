@@ -113,7 +113,7 @@ opencode plugin update "github:HexRaysSA/ida-mcp#latest"
 ```
 
 In the terminal UI, `/ida status` shows the current session's connection state.
-`/ida check` starts or checks its MCP client without opening a database. The six
+`/ida check` starts or checks its MCP client without opening a database. The
 `ida_` tools are provided by the plugin and do not require a `/mcps` entry.
 Each chat has its own current database and leases; chats may open the same database.
 

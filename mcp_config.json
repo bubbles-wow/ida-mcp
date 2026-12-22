@@ -22,6 +22,63 @@
         "execute_python": {
           "eager": true
         },
+        "analysis_wait": {
+          "eager": true
+        },
+        "analysis_cancel": {
+          "eager": true
+        },
+        "analysis_status": {
+          "eager": true
+        },
+        "decompile": {
+          "eager": true
+        },
+        "disasm": {
+          "eager": true
+        },
+        "xrefs_to": {
+          "eager": true
+        },
+        "list_functions": {
+          "eager": true
+        },
+        "imports": {
+          "eager": true
+        },
+        "segments": {
+          "eager": true
+        },
+        "analyze_range": {
+          "eager": true
+        },
+        "strings": {
+          "eager": true
+        },
+        "exports": {
+          "eager": true
+        },
+        "symbols": {
+          "eager": true
+        },
+        "xrefs_from": {
+          "eager": true
+        },
+        "callers": {
+          "eager": true
+        },
+        "structs": {
+          "eager": true
+        },
+        "types": {
+          "eager": true
+        },
+        "inspect_database_lock": {
+          "eager": true
+        },
+        "clear_stale_lock": {
+          "eager": true
+        },
         "reference": {
           "eager": true
         },

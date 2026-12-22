@@ -147,7 +147,7 @@
             },
             "timeout": {
               "type": "number",
-              "description": "Python execution timeout in seconds. This does not include the separate initial autoanalysis wait.",
+              "description": "Python execution timeout in seconds.",
               "default": 360
             }
           },
@@ -173,6 +173,895 @@
             "stderr"
           ],
           "additionalProperties": false
+        }
+      },
+      {
+        "name": "analysis_wait",
+        "description": "Run or continue IDA auto-analysis and wait for it. Pause it from another\ncall with analysis_cancel: the database keeps its analysis queue, so\nanalysis_wait again resumes where it stopped and execute_python can run\ncode in between without waiting for analysis.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "instance_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional database instance id. If omitted, use the current target.",
+              "default": null
+            },
+            "timeout": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Seconds to wait before returning. Omit to wait until analysis completes or is cancelled.",
+              "default": null
+            }
+          },
+          "required": []
+        },
+        "title": "Wait for IDA auto-analysis",
+        "annotations": {
+          "readOnlyHint": true
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": {}
+        }
+      },
+      {
+        "name": "analysis_cancel",
+        "description": "Pause the in-flight analysis wait. The database stays open with its\nanalysis queue intact; call analysis_wait to resume.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "instance_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional database instance id. If omitted, use the current target.",
+              "default": null
+            }
+          },
+          "required": []
+        },
+        "title": "Pause IDA auto-analysis",
+        "annotations": {
+          "readOnlyHint": true
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": {}
+        }
+      },
+      {
+        "name": "analysis_status",
+        "description": "List the open databases and probe whether auto-analysis is complete.\nThe probe waits at most half a second and keeps any queued work.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "instance_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional database instance id. If omitted, use the current target.",
+              "default": null
+            }
+          },
+          "required": []
+        },
+        "title": "Show IDA auto-analysis status",
+        "annotations": {
+          "readOnlyHint": true
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": {}
+        }
+      },
+      {
+        "name": "decompile",
+        "description": "Decompile the function containing addr to Hex-Rays pseudocode.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "addr": {
+              "type": "string",
+              "description": "Function address or name."
+            },
+            "instance_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional database instance id. If omitted, use the current target.",
+              "default": null
+            }
+          },
+          "required": [
+            "addr"
+          ]
+        },
+        "title": "Decompile a function",
+        "annotations": {
+          "readOnlyHint": true
+        },
+        "outputSchema": {
+          "type": "object",
+          "properties": {
+            "result": {},
+            "stdout": {
+              "type": "string"
+            },
+            "stderr": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "stdout",
+            "stderr"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "disasm",
+        "description": "Disassemble up to count instructions starting at addr.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "addr": {
+              "type": "string",
+              "description": "Start address or name."
+            },
+            "count": {
+              "type": "integer",
+              "description": "Number of instructions, 1-200.",
+              "default": 20
+            },
+            "instance_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional database instance id. If omitted, use the current target.",
+              "default": null
+            }
+          },
+          "required": [
+            "addr"
+          ]
+        },
+        "title": "Disassemble instructions",
+        "annotations": {
+          "readOnlyHint": true
+        },
+        "outputSchema": {
+          "type": "object",
+          "properties": {
+            "result": {},
+            "stdout": {
+              "type": "string"
+            },
+            "stderr": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "stdout",
+            "stderr"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "xrefs_to",
+        "description": "List code and data references to addr.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "addr": {
+              "type": "string",
+              "description": "Address or name."
+            },
+            "instance_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional database instance id. If omitted, use the current target.",
+              "default": null
+            }
+          },
+          "required": [
+            "addr"
+          ]
+        },
+        "title": "Cross references to an address",
+        "annotations": {
+          "readOnlyHint": true
+        },
+        "outputSchema": {
+          "type": "object",
+          "properties": {
+            "result": {},
+            "stdout": {
+              "type": "string"
+            },
+            "stderr": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "stdout",
+            "stderr"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "list_functions",
+        "description": "List functions whose name contains name_filter.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "name_filter": {
+              "type": "string",
+              "description": "Case-insensitive substring filter on the name.",
+              "default": ""
+            },
+            "limit": {
+              "type": "integer",
+              "description": "Maximum number of functions, 1-500.",
+              "default": 50
+            },
+            "instance_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional database instance id. If omitted, use the current target.",
+              "default": null
+            }
+          },
+          "required": []
+        },
+        "title": "List functions",
+        "annotations": {
+          "readOnlyHint": true
+        },
+        "outputSchema": {
+          "type": "object",
+          "properties": {
+            "result": {},
+            "stdout": {
+              "type": "string"
+            },
+            "stderr": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "stdout",
+            "stderr"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "imports",
+        "description": "List imported modules and symbols.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "instance_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional database instance id. If omitted, use the current target.",
+              "default": null
+            }
+          },
+          "required": []
+        },
+        "title": "List imports",
+        "annotations": {
+          "readOnlyHint": true
+        },
+        "outputSchema": {
+          "type": "object",
+          "properties": {
+            "result": {},
+            "stdout": {
+              "type": "string"
+            },
+            "stderr": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "stdout",
+            "stderr"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "segments",
+        "description": "List memory segments with permissions.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "instance_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional database instance id. If omitted, use the current target.",
+              "default": null
+            }
+          },
+          "required": []
+        },
+        "title": "List segments",
+        "annotations": {
+          "readOnlyHint": true
+        },
+        "outputSchema": {
+          "type": "object",
+          "properties": {
+            "result": {},
+            "stdout": {
+              "type": "string"
+            },
+            "stderr": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "stdout",
+            "stderr"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "analyze_range",
+        "description": "Run IDA auto-analysis for one address range and wait only for that range\n(for example one function). Does not wait for the whole database analysis\nqueue. Omit end to use the function containing start.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "start": {
+              "type": "string",
+              "description": "Start address or name."
+            },
+            "end": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Exclusive end address or name. Omit to analyze the function containing start.",
+              "default": null
+            },
+            "instance_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional database instance id. If omitted, use the current target.",
+              "default": null
+            }
+          },
+          "required": [
+            "start"
+          ]
+        },
+        "title": "Analyze an address range",
+        "outputSchema": {
+          "type": "object",
+          "properties": {
+            "result": {},
+            "stdout": {
+              "type": "string"
+            },
+            "stderr": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "stdout",
+            "stderr"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "strings",
+        "description": "List string literals recorded in IDA's string list. Builds the list on\nthe first call if it is empty; call analysis_wait and refresh the database\nto pick up strings discovered by later analysis.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "text_filter": {
+              "type": "string",
+              "description": "Case-insensitive substring filter on the text.",
+              "default": ""
+            },
+            "limit": {
+              "type": "integer",
+              "description": "Maximum number of strings, 1-500.",
+              "default": 100
+            },
+            "instance_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional database instance id. If omitted, use the current target.",
+              "default": null
+            }
+          },
+          "required": []
+        },
+        "title": "List strings",
+        "annotations": {
+          "readOnlyHint": true
+        },
+        "outputSchema": {
+          "type": "object",
+          "properties": {
+            "result": {},
+            "stdout": {
+              "type": "string"
+            },
+            "stderr": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "stdout",
+            "stderr"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "exports",
+        "description": "List exported entry points with ordinals, addresses and forwarders.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "name_filter": {
+              "type": "string",
+              "description": "Case-insensitive substring filter on the name.",
+              "default": ""
+            },
+            "limit": {
+              "type": "integer",
+              "description": "Maximum number of exports, 1-500.",
+              "default": 200
+            },
+            "instance_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional database instance id. If omitted, use the current target.",
+              "default": null
+            }
+          },
+          "required": []
+        },
+        "title": "List exported entry points",
+        "annotations": {
+          "readOnlyHint": true
+        },
+        "outputSchema": {
+          "type": "object",
+          "properties": {
+            "result": {},
+            "stdout": {
+              "type": "string"
+            },
+            "stderr": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "stdout",
+            "stderr"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "symbols",
+        "description": "List named addresses from IDA's name list.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "name_filter": {
+              "type": "string",
+              "description": "Case-insensitive substring filter on the name.",
+              "default": ""
+            },
+            "limit": {
+              "type": "integer",
+              "description": "Maximum number of symbols, 1-500.",
+              "default": 100
+            },
+            "instance_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional database instance id. If omitted, use the current target.",
+              "default": null
+            }
+          },
+          "required": []
+        },
+        "title": "List named symbols",
+        "annotations": {
+          "readOnlyHint": true
+        },
+        "outputSchema": {
+          "type": "object",
+          "properties": {
+            "result": {},
+            "stdout": {
+              "type": "string"
+            },
+            "stderr": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "stdout",
+            "stderr"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "xrefs_from",
+        "description": "List code and data references made from addr.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "addr": {
+              "type": "string",
+              "description": "Address or name."
+            },
+            "limit": {
+              "type": "integer",
+              "description": "Maximum number of references, 1-500.",
+              "default": 100
+            },
+            "instance_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional database instance id. If omitted, use the current target.",
+              "default": null
+            }
+          },
+          "required": [
+            "addr"
+          ]
+        },
+        "title": "Cross references from an address",
+        "annotations": {
+          "readOnlyHint": true
+        },
+        "outputSchema": {
+          "type": "object",
+          "properties": {
+            "result": {},
+            "stdout": {
+              "type": "string"
+            },
+            "stderr": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "stdout",
+            "stderr"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "callers",
+        "description": "List functions containing code references to addr (or its containing\nfunction when addr points inside a function).",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "addr": {
+              "type": "string",
+              "description": "Function address or name."
+            },
+            "limit": {
+              "type": "integer",
+              "description": "Maximum number of callers, 1-500.",
+              "default": 100
+            },
+            "instance_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional database instance id. If omitted, use the current target.",
+              "default": null
+            }
+          },
+          "required": [
+            "addr"
+          ]
+        },
+        "title": "List callers of a function",
+        "annotations": {
+          "readOnlyHint": true
+        },
+        "outputSchema": {
+          "type": "object",
+          "properties": {
+            "result": {},
+            "stdout": {
+              "type": "string"
+            },
+            "stderr": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "stdout",
+            "stderr"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "structs",
+        "description": "List local struct and union types with size, member count and C declaration.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "name_filter": {
+              "type": "string",
+              "description": "Case-insensitive substring filter on the name.",
+              "default": ""
+            },
+            "limit": {
+              "type": "integer",
+              "description": "Maximum number of structs, 1-200.",
+              "default": 100
+            },
+            "instance_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional database instance id. If omitted, use the current target.",
+              "default": null
+            }
+          },
+          "required": []
+        },
+        "title": "List structs and unions",
+        "annotations": {
+          "readOnlyHint": true
+        },
+        "outputSchema": {
+          "type": "object",
+          "properties": {
+            "result": {},
+            "stdout": {
+              "type": "string"
+            },
+            "stderr": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "stdout",
+            "stderr"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "types",
+        "description": "List named local types (structs, unions, enums, typedefs, functions)\nwith their C declarations.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "name_filter": {
+              "type": "string",
+              "description": "Case-insensitive substring filter on the name.",
+              "default": ""
+            },
+            "limit": {
+              "type": "integer",
+              "description": "Maximum number of types, 1-200.",
+              "default": 100
+            },
+            "instance_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional database instance id. If omitted, use the current target.",
+              "default": null
+            }
+          },
+          "required": []
+        },
+        "title": "List local types",
+        "annotations": {
+          "readOnlyHint": true
+        },
+        "outputSchema": {
+          "type": "object",
+          "properties": {
+            "result": {},
+            "stdout": {
+              "type": "string"
+            },
+            "stderr": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "stdout",
+            "stderr"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "inspect_database_lock",
+        "description": "Inspect a database's .id0 lock and unpacked state without opening it.\nReports packed/crashed/unpacked/in_use/unknown state, a registered Nexus\nowner when one exists, and what to do next. Use this when open_database\nfails with an unregistered IDA session owning the .id0 lock.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "Path to an executable or .i64/.idb database."
+            }
+          },
+          "required": [
+            "path"
+          ]
+        },
+        "title": "Inspect database lock state",
+        "annotations": {
+          "readOnlyHint": true
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": {}
+        }
+      },
+      {
+        "name": "clear_stale_lock",
+        "description": "Move stale unlocked .id0/.id1/.id2/.nam/.til components into a sibling\nbackup directory so the packed database can be opened cleanly. Refuses when\nthe lock is held by a live IDA session or when no packed .i64/.idb exists,\nso no data is deleted. Call inspect_database_lock(path) first.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "Path to an executable or .i64/.idb database."
+            }
+          },
+          "required": [
+            "path"
+          ]
+        },
+        "title": "Move stale .id0 lock files aside",
+        "annotations": {
+          "destructiveHint": true
+        },
+        "outputSchema": {
+          "type": "object",
+          "additionalProperties": {}
         }
       },
       {
@@ -304,7 +1193,7 @@
       },
       {
         "name": "close_database",
-        "description": "Release this session's lease on an IDA database (.i64/.idb) without\ndisrupting other clients. If this is the final lease on a managed idalib worker,\norphaned IDA Python execution is cancelled and this call waits for the IDB to\nshut down. Databases open in the IDA GUI stay open. To move a database to the\nGUI, close it and, when final_lease is true, open idb_path with gui=true.",
+        "description": "Release this session's lease on an IDA database (.i64/.idb) without\ndisrupting other clients. If this is the final lease on a managed idalib worker,\norphaned IDA Python execution is cancelled and this call waits for the IDB to\nshut down. Set save=false to discard the worker's unsaved changes instead of\nsaving them (useful for read-only analysis of an original database); when\nanother lease exists or the database is open in the GUI, only this session's\nlease is released. Databases open in the IDA GUI stay open. To move a database\nto the GUI, close it and, when final_lease is true, open idb_path with gui=true.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -319,6 +1208,11 @@
               ],
               "description": "Optional database instance id. If omitted, release the current target.",
               "default": null
+            },
+            "save": {
+              "type": "boolean",
+              "description": "Save a final managed worker before closing. Set false to discard its unsaved changes; GUI databases are never saved or closed by this call.",
+              "default": true
             }
           },
           "required": []

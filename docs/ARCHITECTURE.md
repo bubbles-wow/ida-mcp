@@ -50,24 +50,36 @@ Session deletion, moving out of the location, and plugin unload release the clie
 
 ## Tool and database model
 
-The process-wide ZeroMCP server exposes six tools:
+The process-wide ZeroMCP server exposes:
 
-- `open_database(path, set_current=True)`
-- `execute_python(code, instance_id=None, timeout=360)`
-- `reference(query)`
-- `list_databases()`
-- `save_database(instance_id=None)`
-- `close_database(instance_id=None)`
+- `open_database(path, set_current=True, load_options=None, gui=False)`
+- `execute_python(code, instance_id=None, timeout=360)` and `reference(query)`
+- analysis control: `analysis_wait`, `analysis_cancel`, `analysis_status`,
+  `analyze_range`
+- structured queries: `decompile`, `disasm`, `xrefs_to`, `xrefs_from`,
+  `callers`, `list_functions`, `imports`, `segments`, `strings`, `exports`,
+  `symbols`, `structs`, `types`
+- lock diagnostics: `inspect_database_lock`, `clear_stale_lock`
+- database management: `list_databases`, `save_database`,
+  `close_database(instance_id=None, save=True)`
 
 `DatabaseManager` keeps MCP-local instance IDs and one lease for each attached
 Nexus database. Separate MCP server processes retain independent leases. Closing
 one MCP handle never closes a GUI database or another client's lease.
 
-`execute_python` resolves the target once, waits for initial autoanalysis, and
-then performs persistent lease-scoped execution. MCP cancellation sends a
-request-owned Nexus cancellation operation and waits for the IDA operation to
-unwind before abandoning the MCP response. A failed mutating request is never
-retried because it may already have executed.
+`execute_python` and the structured query tools resolve the target once and run
+against the current database state without waiting for autoanalysis; call
+`analysis_wait` first when the whole database must be analyzed, or
+`analyze_range` for one address range. MCP cancellation sends a request-owned
+Nexus cancellation operation and waits for the IDA operation to unwind before
+abandoning the MCP response. A failed mutating request is never retried because
+it may already have executed.
+
+`close_database(save=false)` asks a sole-lease managed worker to shut down
+without saving its unsaved changes, so the packed `.i64` is left untouched;
+another client's lease or a GUI database is only detached. `clear_stale_lock`
+never touches a live lock and moves stale unlocked components into a backup
+directory only when a packed database exists.
 
 Stdio EOF, SIGINT, SIGTERM, normal interpreter exit, and explicit HTTP shutdown
 release the process's handles. Nexus performs final managed-worker save and

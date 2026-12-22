@@ -3,10 +3,14 @@
 This server exposes a compact surface for the ida-domain API:
 - open_database(...): attach to a GUI database or shared idalib worker
 - execute_python(code): run Python against an already-open database
+- analysis_wait/analysis_cancel/analysis_status/analyze_range: control analysis
+- decompile/disasm/list_functions/imports/segments/strings/exports/symbols/
+  xrefs_to/xrefs_from/callers/structs/types: common structured queries
+- inspect_database_lock/clear_stale_lock: diagnose and clear stale .id0 locks
 - reference(query): look up the active ida-domain API reference
 - list_databases(): discover registered GUI and idalib database instances
 - save_database(...): explicitly save an active database
-- close_database(...): release this MCP server's handle and lease
+- close_database(..., save=True): release this MCP server's handle and lease
 """
 
 import asyncio
@@ -76,6 +80,7 @@ def _unset_empty_environment_variables() -> None:
 
 
 from ida_nexus import (
+    AmbiguousDatabaseError,
     CloseDatabaseResult,
     DatabaseManager,
     DatabaseOpenOptions,
@@ -86,6 +91,8 @@ from ida_nexus import (
     PythonExecutionResult,
     RemoteError,
     SaveDatabaseResult,
+    find_database_owner,
+    probe_database_state,
 )
 from ida_nexus import (
     reference as lookup_reference,
@@ -883,8 +890,8 @@ def analysis_wait(
 ) -> dict[str, Any]:
     """Run or continue IDA auto-analysis and wait for it. Pause it from another
     call with analysis_cancel: the database keeps its analysis queue, so
-    analysis_wait again resumes where it stopped and
-    execute_python(wait_for_analysis=false) can run code in between.
+    analysis_wait again resumes where it stopped and execute_python can run
+    code in between without waiting for analysis.
     """
 
     return dict(DATABASE_MANAGER.wait_autoanalysis(instance_id, timeout))
@@ -1122,6 +1129,455 @@ def segments(instance_id: InstanceId = None) -> PythonExecutionResult:
     return _run_structured(_SEGMENTS_CODE, instance_id)
 
 
+_ANALYZE_RANGE_CODE = """
+import ida_auto, ida_funcs, ida_idaapi
+start = _resolve(__START__)
+end = __END__
+if start == ida_idaapi.BADADDR:
+    result = {"error": "address not found", "start": __START__}
+else:
+    if end is None:
+        func = ida_funcs.get_func(start)
+        end = func.end_ea if func is not None else None
+    else:
+        end = _resolve(end)
+    if end is None or end == ida_idaapi.BADADDR:
+        result = {
+            "error": "no function at address; pass an explicit end address",
+            "start": hex(start),
+        }
+    elif end <= start:
+        result = {"error": "end must be greater than start", "start": hex(start), "end": hex(end)}
+    else:
+        ok = ida_auto.plan_and_wait(start, end)
+        result = {"start": hex(start), "end": hex(end), "ok": bool(ok)}
+result
+"""
+
+
+@tool(title="Analyze an address range")
+def analyze_range(
+    start: Annotated[str, "Start address or name."],
+    end: Annotated[
+        str | None,
+        "Exclusive end address or name. Omit to analyze the function containing start.",
+    ] = None,
+    instance_id: InstanceId = None,
+) -> PythonExecutionResult:
+    """Run IDA auto-analysis for one address range and wait only for that range
+    (for example one function). Does not wait for the whole database analysis
+    queue. Omit end to use the function containing start.
+    """
+
+    code = _ANALYZE_RANGE_CODE.replace("__START__", repr(start)).replace(
+        "__END__", repr(end)
+    )
+    return _run_structured(code, instance_id)
+
+
+_STRINGS_CODE = """
+import ida_bytes, ida_strlist
+if ida_strlist.get_strlist_qty() == 0:
+    ida_strlist.build_strlist()
+needle = (__FILTER__ or "").lower()
+out = []
+for index in range(ida_strlist.get_strlist_qty()):
+    si = ida_strlist.string_info_ex_t()
+    if not ida_strlist.get_strlist_item_ex(si, index):
+        continue
+    raw = ida_bytes.get_strlit_contents(si.ea, si.length, si.type)
+    if isinstance(raw, bytes):
+        text = raw.decode("utf-8", "replace")
+    else:
+        text = raw or getattr(si, "synthetic_string", "") or ""
+    if needle and needle not in text.lower():
+        continue
+    out.append({
+        "addr": hex(si.ea),
+        "text": text,
+        "length": si.length,
+        "type": si.type,
+    })
+    if len(out) >= __LIMIT__:
+        break
+out
+"""
+
+
+@tool(title="List strings", read_only=True)
+def strings(
+    text_filter: Annotated[str, "Case-insensitive substring filter on the text."] = "",
+    limit: Annotated[int, "Maximum number of strings, 1-500."] = 100,
+    instance_id: InstanceId = None,
+) -> PythonExecutionResult:
+    """List string literals recorded in IDA's string list. Builds the list on
+    the first call if it is empty; call analysis_wait and refresh the database
+    to pick up strings discovered by later analysis.
+    """
+
+    bounded = max(1, min(int(limit), 500))
+    code = _STRINGS_CODE.replace("__FILTER__", repr(text_filter or "")).replace(
+        "__LIMIT__", str(bounded)
+    )
+    return _run_structured(code, instance_id)
+
+
+_EXPORTS_CODE = """
+import ida_entry
+needle = (__FILTER__ or "").lower()
+out = []
+for index in range(ida_entry.get_entry_qty()):
+    ordinal = ida_entry.get_entry_ordinal(index)
+    name = ida_entry.get_entry_name(ordinal) or ""
+    if needle and needle not in name.lower():
+        continue
+    out.append({
+        "ordinal": ordinal,
+        "addr": hex(ida_entry.get_entry(ordinal)),
+        "name": name,
+        "forwarder": ida_entry.get_entry_forwarder(ordinal),
+    })
+    if len(out) >= __LIMIT__:
+        break
+out
+"""
+
+
+@tool(title="List exported entry points", read_only=True)
+def exports(
+    name_filter: Annotated[str, "Case-insensitive substring filter on the name."] = "",
+    limit: Annotated[int, "Maximum number of exports, 1-500."] = 200,
+    instance_id: InstanceId = None,
+) -> PythonExecutionResult:
+    """List exported entry points with ordinals, addresses and forwarders."""
+
+    bounded = max(1, min(int(limit), 500))
+    code = _EXPORTS_CODE.replace("__FILTER__", repr(name_filter or "")).replace(
+        "__LIMIT__", str(bounded)
+    )
+    return _run_structured(code, instance_id)
+
+
+_SYMBOLS_CODE = """
+import ida_name
+needle = (__FILTER__ or "").lower()
+out = []
+for index in range(ida_name.get_nlist_size()):
+    name = ida_name.get_nlist_name(index) or ""
+    if needle and needle not in name.lower():
+        continue
+    out.append({"addr": hex(ida_name.get_nlist_ea(index)), "name": name})
+    if len(out) >= __LIMIT__:
+        break
+out
+"""
+
+
+@tool(title="List named symbols", read_only=True)
+def symbols(
+    name_filter: Annotated[str, "Case-insensitive substring filter on the name."] = "",
+    limit: Annotated[int, "Maximum number of symbols, 1-500."] = 100,
+    instance_id: InstanceId = None,
+) -> PythonExecutionResult:
+    """List named addresses from IDA's name list."""
+
+    bounded = max(1, min(int(limit), 500))
+    code = _SYMBOLS_CODE.replace("__FILTER__", repr(name_filter or "")).replace(
+        "__LIMIT__", str(bounded)
+    )
+    return _run_structured(code, instance_id)
+
+
+_XREFS_FROM_CODE = """
+import ida_xref
+ea = _resolve(__TARGET__)
+out = []
+block = ida_xref.xrefblk_t()
+ok = block.first_from(ea, 0)
+while ok:
+    out.append({"to": hex(block.to), "type": block.type, "is_code": bool(block.iscode)})
+    if len(out) >= __LIMIT__:
+        break
+    ok = block.next_from()
+out
+"""
+
+
+@tool(title="Cross references from an address", read_only=True)
+def xrefs_from(
+    addr: Annotated[str, "Address or name."],
+    limit: Annotated[int, "Maximum number of references, 1-500."] = 100,
+    instance_id: InstanceId = None,
+) -> PythonExecutionResult:
+    """List code and data references made from addr."""
+
+    bounded = max(1, min(int(limit), 500))
+    code = _XREFS_FROM_CODE.replace("__TARGET__", repr(addr)).replace(
+        "__LIMIT__", str(bounded)
+    )
+    return _run_structured(code, instance_id)
+
+
+_CALLERS_CODE = """
+import ida_funcs, ida_xref
+ea = _resolve(__TARGET__)
+func = ida_funcs.get_func(ea)
+target = func.start_ea if func is not None else ea
+out = []
+seen = set()
+block = ida_xref.xrefblk_t()
+ok = block.first_to(target, 0)
+while ok:
+    if block.iscode:
+        caller = ida_funcs.get_func(block.frm)
+        if caller is not None and caller.start_ea not in seen:
+            seen.add(caller.start_ea)
+            out.append({
+                "addr": hex(caller.start_ea),
+                "name": ida_name.get_ea_name(caller.start_ea),
+                "ref_from": hex(block.frm),
+            })
+            if len(out) >= __LIMIT__:
+                break
+    ok = block.next_to()
+out
+"""
+
+
+@tool(title="List callers of a function", read_only=True)
+def callers(
+    addr: Annotated[str, "Function address or name."],
+    limit: Annotated[int, "Maximum number of callers, 1-500."] = 100,
+    instance_id: InstanceId = None,
+) -> PythonExecutionResult:
+    """List functions containing code references to addr (or its containing
+    function when addr points inside a function).
+    """
+
+    bounded = max(1, min(int(limit), 500))
+    code = _CALLERS_CODE.replace("__TARGET__", repr(addr)).replace(
+        "__LIMIT__", str(bounded)
+    )
+    return _run_structured(code, instance_id)
+
+
+_DECL_FLAGS = (
+    "ida_typeinf.PRTYPE_MULTI | ida_typeinf.PRTYPE_TYPE | "
+    "ida_typeinf.PRTYPE_SEMI | ida_typeinf.PRTYPE_DEF"
+)
+
+_STRUCTS_CODE = """
+import ida_typeinf
+til = ida_typeinf.get_idati()
+needle = (__FILTER__ or "").lower()
+out = []
+for tif in til.named_types():
+    if not tif.is_udt():
+        continue
+    name = tif.get_type_name() or ""
+    if needle and needle not in name.lower():
+        continue
+    udt = ida_typeinf.udt_type_data_t()
+    ok = tif.get_udt_details(udt)
+    out.append({
+        "name": name,
+        "kind": "struct" if tif.is_struct() else "union",
+        "size": int(udt.total_size) if ok else None,
+        "members": len(udt) if ok else None,
+        "declaration": ida_typeinf.print_tinfo("", 0, 0, __DECL_FLAGS__, tif, name, ""),
+    })
+    if len(out) >= __LIMIT__:
+        break
+out
+"""
+
+
+@tool(title="List structs and unions", read_only=True)
+def structs(
+    name_filter: Annotated[str, "Case-insensitive substring filter on the name."] = "",
+    limit: Annotated[int, "Maximum number of structs, 1-200."] = 100,
+    instance_id: InstanceId = None,
+) -> PythonExecutionResult:
+    """List local struct and union types with size, member count and C declaration."""
+
+    bounded = max(1, min(int(limit), 200))
+    code = (
+        _STRUCTS_CODE.replace("__FILTER__", repr(name_filter or ""))
+        .replace("__LIMIT__", str(bounded))
+        .replace("__DECL_FLAGS__", _DECL_FLAGS)
+    )
+    return _run_structured(code, instance_id)
+
+
+_TYPES_CODE = """
+import ida_typeinf
+til = ida_typeinf.get_idati()
+needle = (__FILTER__ or "").lower()
+out = []
+for tif in til.named_types():
+    name = tif.get_type_name() or ""
+    if needle and needle not in name.lower():
+        continue
+    if tif.is_udt():
+        kind = "struct" if tif.is_struct() else "union"
+    elif tif.is_enum():
+        kind = "enum"
+    elif tif.is_func():
+        kind = "function"
+    elif tif.is_typeref():
+        kind = "typedef"
+    else:
+        kind = "other"
+    out.append({
+        "name": name,
+        "kind": kind,
+        "declaration": ida_typeinf.print_tinfo("", 0, 0, __DECL_FLAGS__, tif, name, ""),
+    })
+    if len(out) >= __LIMIT__:
+        break
+out
+"""
+
+
+@tool(title="List local types", read_only=True)
+def types(
+    name_filter: Annotated[str, "Case-insensitive substring filter on the name."] = "",
+    limit: Annotated[int, "Maximum number of types, 1-200."] = 100,
+    instance_id: InstanceId = None,
+) -> PythonExecutionResult:
+    """List named local types (structs, unions, enums, typedefs, functions)
+    with their C declarations.
+    """
+
+    bounded = max(1, min(int(limit), 200))
+    code = (
+        _TYPES_CODE.replace("__FILTER__", repr(name_filter or ""))
+        .replace("__LIMIT__", str(bounded))
+        .replace("__DECL_FLAGS__", _DECL_FLAGS)
+    )
+    return _run_structured(code, instance_id)
+
+
+@tool(title="Inspect database lock state", read_only=True)
+def inspect_database_lock(
+    path: Annotated[str, "Path to an executable or .i64/.idb database."],
+) -> dict[str, Any]:
+    """Inspect a database's .id0 lock and unpacked state without opening it.
+    Reports packed/crashed/unpacked/in_use/unknown state, a registered Nexus
+    owner when one exists, and what to do next. Use this when open_database
+    fails with an unregistered IDA session owning the .id0 lock.
+    """
+
+    state = dict(probe_database_state(path))
+    owner: dict[str, Any] | None = None
+    owner_error: str | None = None
+    try:
+        instance = find_database_owner(path, timeout=1.0)
+    except AmbiguousDatabaseError as exc:
+        owner_error = str(exc)
+        instance = None
+    if instance is not None:
+        owner = {
+            "record_id": instance.record_id,
+            "pid": instance.pid,
+            "backend": instance.backend,
+            "idb_path": instance.idb_path,
+            "exe_path": instance.exe_path,
+            "id0_path": instance.id0_path,
+            "managed": instance.managed,
+        }
+    state_name = state.get("state")
+    if state_name == "in_use":
+        if owner is not None:
+            hint = (
+                f"Locked by a live {owner['backend']} instance "
+                f"(pid {owner['pid']}, record {owner['record_id']}). Close that "
+                "session or release its database lease before reopening."
+            )
+        else:
+            hint = (
+                "Locked by a live IDA process that is not registered with IDA "
+                "Nexus. Stop that IDA session or open a copy; MCP refuses to "
+                "delete or move a live .id0 lock."
+            )
+    elif state_name in {"crashed", "unpacked"}:
+        hint = (
+            "No live lock; unlocked unpacked components exist. open_database() "
+            "back up/recover stale components automatically, or call "
+            "clear_stale_lock(path) to move them aside first."
+        )
+    elif state_name == "packed":
+        hint = "No lock or unpacked components; open_database() can open it directly."
+    elif state_name == "missing":
+        hint = "No packed database exists at this path yet."
+    else:
+        hint = state.get("error") or "Database lock state is unknown."
+    return {
+        "state": state,
+        "owner": owner,
+        "owner_error": owner_error,
+        "hint": hint,
+    }
+
+
+@tool(title="Move stale .id0 lock files aside", destructive=True)
+def clear_stale_lock(
+    path: Annotated[str, "Path to an executable or .i64/.idb database."],
+) -> dict[str, Any]:
+    """Move stale unlocked .id0/.id1/.id2/.nam/.til components into a sibling
+    backup directory so the packed database can be opened cleanly. Refuses when
+    the lock is held by a live IDA session or when no packed .i64/.idb exists,
+    so no data is deleted. Call inspect_database_lock(path) first.
+    """
+
+    state = dict(probe_database_state(path))
+    state_name = state.get("state")
+    if state_name == "in_use":
+        raise McpToolError(
+            "refusing to clear a live .id0 lock; stop the IDA session or open a copy"
+        )
+    if state_name not in {"crashed", "unpacked"}:
+        raise McpToolError(f"no stale unpacked components to clear (state={state_name})")
+    if not state.get("packed_database_exists"):
+        raise McpToolError(
+            "refusing to move unpacked components: no packed .i64/.idb exists"
+        )
+    idb_path = Path(state["idb_path"])
+    components = [Path(item) for item in state["unpacked_files"]]
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    backup = idb_path.with_name(f"{idb_path.name}.stale-{stamp}")
+    suffix = 0
+    while backup.exists():
+        suffix += 1
+        backup = idb_path.with_name(f"{idb_path.name}.stale-{stamp}_{suffix}")
+    backup.mkdir(parents=False, exist_ok=False)
+    moved: list[tuple[Path, Path]] = []
+    try:
+        # Move .id0 first: on Windows renaming a locked file fails, so a live
+        # session that slipped in after the probe aborts before partial cleanup.
+        id0 = Path(state["id0_path"])
+        ordered = [id0] + [component for component in components if component != id0]
+        for component in ordered:
+            destination = backup / component.name
+            os.replace(component, destination)
+            moved.append((component, destination))
+    except OSError as exc:
+        for component, destination in reversed(moved):
+            with suppress(OSError):
+                os.replace(destination, component)
+        with suppress(OSError):
+            backup.rmdir()
+        raise McpToolError(
+            "could not move stale lock files (is a live IDA session using them?): "
+            f"{exc}"
+        ) from exc
+    return {
+        "cleared": True,
+        "backup_dir": str(backup),
+        "moved": [str(destination) for _component, destination in moved],
+    }
+
+
 @tool(title="Search IDA API reference", read_only=True)
 def reference(
     query: Annotated[
@@ -1253,15 +1709,34 @@ def close_database(
         str | None,
         "Optional database instance id. If omitted, release the current target.",
     ] = None,
+    save: Annotated[
+        bool,
+        "Save a final managed worker before closing. Set false to discard its "
+        "unsaved changes; GUI databases are never saved or closed by this call.",
+    ] = True,
 ) -> CloseDatabaseResult:
     """Release this session's lease on an IDA database (.i64/.idb) without
     disrupting other clients. If this is the final lease on a managed idalib worker,
     orphaned IDA Python execution is cancelled and this call waits for the IDB to
-    shut down. Databases open in the IDA GUI stay open. To move a database to the
-    GUI, close it and, when final_lease is true, open idb_path with gui=true.
+    shut down. Set save=false to discard the worker's unsaved changes instead of
+    saving them (useful for read-only analysis of an original database); when
+    another lease exists or the database is open in the GUI, only this session's
+    lease is released. Databases open in the IDA GUI stay open. To move a database
+    to the GUI, close it and, when final_lease is true, open idb_path with gui=true.
     """
 
-    return DATABASE_MANAGER.close_database(instance_id)
+    if save:
+        return DATABASE_MANAGER.close_database(instance_id)
+    # shutdown_database(save=False) marks a managed worker to discard changes on
+    # shutdown. It is only accepted while this is the sole lease; otherwise the
+    # ordinary release keeps the worker alive for the other clients.
+    target_id, session = DATABASE_MANAGER._get_session(instance_id)
+    try:
+        session.handle.shutdown_database(save=False)
+    except RemoteError as exc:
+        if exc.code not in {"instance_shared", "shutdown_not_supported"}:
+            raise
+    return DATABASE_MANAGER.close_database(target_id)
 
 
 def _install_server_shutdown_handlers() -> None:
