@@ -955,9 +955,10 @@ def _resolve(target):
 
 
 def _run_structured(code: str, instance_id: str | None) -> PythonExecutionResult:
+    # Structured helpers intentionally run without waiting for auto-analysis
+    # (call analysis_wait first when the whole database must be analyzed).
     target_id = DATABASE_MANAGER.resolve_instance_id(instance_id)
     operation_id = uuid.uuid4().hex
-    DATABASE_MANAGER.ensure_autoanalysis(target_id, operation_id=operation_id)
     return DATABASE_MANAGER.execute_python(
         _STRUCTURED_PREAMBLE + code,
         target_id,
