@@ -811,6 +811,13 @@ async def execute_python(
             "initial autoanalysis wait."
         ),
     ] = EXECUTE_TIMEOUT_SECONDS,
+    wait_for_analysis: Annotated[
+        bool,
+        (
+            "Wait for pending IDA auto-analysis before running the code. Set false to "
+            "run against a partially analyzed database, e.g. while analysis is paused."
+        ),
+    ] = True,
 ) -> PythonExecutionResult:
     """Run Python (IDAPython and the ida-domain API) against the binary open in IDA:
     decompile a function to Hex-Rays pseudocode, disassemble (disasm) instructions,
@@ -831,10 +838,11 @@ async def execute_python(
     cancel_requested = threading.Event()
 
     def execute() -> PythonExecutionResult:
-        DATABASE_MANAGER.ensure_autoanalysis(
-            target_id,
-            operation_id=operation_id,
-        )
+        if wait_for_analysis:
+            DATABASE_MANAGER.ensure_autoanalysis(
+                target_id,
+                operation_id=operation_id,
+            )
         # Analysis and execution are separate HTTP operations. Cancellation may
         # race successful analysis completion, so do not start user code after
         # the encompassing MCP request has been cancelled.
@@ -873,6 +881,258 @@ async def execute_python(
             with suppress(Exception):
                 await asyncio.shield(operation)
         raise
+
+
+@tool(title="Wait for IDA auto-analysis", read_only=True)
+def analysis_wait(
+    instance_id: Annotated[
+        str | None,
+        "Optional database instance id. If omitted, use the current target.",
+    ] = None,
+    timeout: Annotated[
+        int | float | None,
+        "Seconds to wait before returning. Omit to wait until analysis completes "
+        "or is cancelled.",
+    ] = None,
+) -> dict[str, Any]:
+    """Run or continue IDA auto-analysis and wait for it. Pause it from another
+    call with analysis_cancel: the database keeps its analysis queue, so
+    analysis_wait again resumes where it stopped and
+    execute_python(wait_for_analysis=false) can run code in between.
+    """
+
+    return dict(DATABASE_MANAGER.wait_autoanalysis(instance_id, timeout))
+
+
+@tool(title="Pause IDA auto-analysis", read_only=True)
+def analysis_cancel(
+    instance_id: Annotated[
+        str | None,
+        "Optional database instance id. If omitted, use the current target.",
+    ] = None,
+) -> dict[str, Any]:
+    """Pause the in-flight analysis wait. The database stays open with its
+    analysis queue intact; call analysis_wait to resume.
+    """
+
+    return {"cancelled": DATABASE_MANAGER.cancel_active(instance_id)}
+
+
+@tool(title="Show IDA auto-analysis status", read_only=True)
+def analysis_status(
+    instance_id: Annotated[
+        str | None,
+        "Optional database instance id. If omitted, use the current target.",
+    ] = None,
+) -> dict[str, Any]:
+    """List the open databases and probe whether auto-analysis is complete.
+    The probe waits at most half a second and keeps any queued work.
+    """
+
+    databases = dict(DATABASE_MANAGER.list_databases())
+    try:
+        probe: dict[str, Any] = dict(
+            DATABASE_MANAGER.wait_autoanalysis(instance_id, 0.5)
+        )
+    except (NexusError, TimeoutError, OSError) as exc:
+        probe = {"status": "running", "complete": False, "detail": str(exc)}
+    return {"probe": probe, **databases}
+
+
+InstanceId = Annotated[
+    str | None,
+    "Optional database instance id. If omitted, use the current target.",
+]
+
+_STRUCTURED_PREAMBLE = """
+import ida_idaapi, ida_name
+def _resolve(target):
+    try:
+        return int(target, 0)
+    except (TypeError, ValueError):
+        return ida_name.get_name_ea(ida_idaapi.BADADDR, str(target))
+"""
+
+
+def _run_structured(code: str, instance_id: str | None) -> PythonExecutionResult:
+    target_id = DATABASE_MANAGER.resolve_instance_id(instance_id)
+    operation_id = uuid.uuid4().hex
+    DATABASE_MANAGER.ensure_autoanalysis(target_id, operation_id=operation_id)
+    return DATABASE_MANAGER.execute_python(
+        _STRUCTURED_PREAMBLE + code,
+        target_id,
+        timeout=EXECUTE_TIMEOUT_SECONDS,
+        operation_id=operation_id,
+        operation_label=_OPERATION_LABEL,
+        filename="<ida-mcp>",
+        flush_database=False,
+    )
+
+
+_DECOMPILE_CODE = """
+import ida_funcs, ida_hexrays
+ida_hexrays.init_hexrays_plugin()
+ea = _resolve(__TARGET__)
+func = ida_funcs.get_func(ea)
+if func is None:
+    result = {"error": "no function at address", "addr": hex(ea)}
+else:
+    cfunc = ida_hexrays.decompile(func.start_ea)
+    result = {
+        "addr": hex(func.start_ea),
+        "name": ida_name.get_ea_name(func.start_ea),
+        "pseudocode": str(cfunc) if cfunc else None,
+    }
+result
+"""
+
+
+@tool(title="Decompile a function", read_only=True)
+def decompile(
+    addr: Annotated[str, "Function address or name."],
+    instance_id: InstanceId = None,
+) -> PythonExecutionResult:
+    """Decompile the function containing addr to Hex-Rays pseudocode."""
+
+    return _run_structured(_DECOMPILE_CODE.replace("__TARGET__", repr(addr)), instance_id)
+
+
+_DISASM_CODE = """
+import ida_bytes, ida_lines, ida_ua
+ea = _resolve(__TARGET__)
+count = __COUNT__
+lines = []
+for _ in range(count):
+    insn = ida_ua.insn_t()
+    if not ida_ua.decode_insn(insn, ea) or insn.size <= 0:
+        break
+    text = ida_lines.generate_disasm_line(ea, 0) or ""
+    lines.append("%x: %s" % (ea, ida_lines.tag_remove(text)))
+    ea += insn.size
+lines
+"""
+
+
+@tool(title="Disassemble instructions", read_only=True)
+def disasm(
+    addr: Annotated[str, "Start address or name."],
+    count: Annotated[int, "Number of instructions, 1-200."] = 20,
+    instance_id: InstanceId = None,
+) -> PythonExecutionResult:
+    """Disassemble up to count instructions starting at addr."""
+
+    bounded = max(1, min(int(count), 200))
+    code = _DISASM_CODE.replace("__TARGET__", repr(addr)).replace(
+        "__COUNT__", str(bounded)
+    )
+    return _run_structured(code, instance_id)
+
+
+_XREFS_CODE = """
+import ida_xref
+ea = _resolve(__TARGET__)
+out = []
+block = ida_xref.xrefblk_t()
+ok = block.first_to(ea, 0)
+while ok:
+    out.append({"from": hex(block.frm), "type": block.type})
+    ok = block.next_to()
+out
+"""
+
+
+@tool(title="Cross references to an address", read_only=True)
+def xrefs_to(
+    addr: Annotated[str, "Address or name."],
+    instance_id: InstanceId = None,
+) -> PythonExecutionResult:
+    """List code and data references to addr."""
+
+    return _run_structured(_XREFS_CODE.replace("__TARGET__", repr(addr)), instance_id)
+
+
+_FUNCTIONS_CODE = """
+import ida_funcs
+needle = (__FILTER__ or "").lower()
+out = []
+for index in range(ida_funcs.get_func_qty()):
+    func = ida_funcs.getn_func(index)
+    if func is None:
+        continue
+    name = ida_name.get_ea_name(func.start_ea)
+    if needle and needle not in name.lower():
+        continue
+    out.append({
+        "addr": hex(func.start_ea),
+        "name": name,
+        "size": func.end_ea - func.start_ea,
+    })
+    if len(out) >= __LIMIT__:
+        break
+out
+"""
+
+
+@tool(title="List functions", read_only=True)
+def list_functions(
+    name_filter: Annotated[str, "Case-insensitive substring filter on the name."] = "",
+    limit: Annotated[int, "Maximum number of functions, 1-500."] = 50,
+    instance_id: InstanceId = None,
+) -> PythonExecutionResult:
+    """List functions whose name contains name_filter."""
+
+    bounded = max(1, min(int(limit), 500))
+    code = _FUNCTIONS_CODE.replace("__FILTER__", repr(name_filter or "")).replace(
+        "__LIMIT__", str(bounded)
+    )
+    return _run_structured(code, instance_id)
+
+
+_IMPORTS_CODE = """
+import ida_nalt
+out = []
+for index in range(ida_nalt.get_import_module_qty()):
+    module = ida_nalt.get_import_module_name(index) or ""
+    entries = []
+    def _collect(ea, name, ordinal):
+        entries.append({"ea": hex(ea), "name": name, "ordinal": ordinal})
+        return True
+    ida_nalt.enum_import_names(index, _collect)
+    out.append({"module": module, "count": len(entries), "imports": entries[:200]})
+out
+"""
+
+
+@tool(title="List imports", read_only=True)
+def imports(instance_id: InstanceId = None) -> PythonExecutionResult:
+    """List imported modules and symbols."""
+
+    return _run_structured(_IMPORTS_CODE, instance_id)
+
+
+_SEGMENTS_CODE = """
+import ida_segment
+out = []
+for index in range(ida_segment.get_segm_qty()):
+    seg = ida_segment.getnseg(index)
+    if seg is None:
+        continue
+    out.append({
+        "name": ida_segment.get_segm_name(seg),
+        "class": ida_segment.get_segm_class(seg),
+        "start": hex(seg.start_ea),
+        "end": hex(seg.end_ea),
+        "perm": seg.perm,
+    })
+out
+"""
+
+
+@tool(title="List segments", read_only=True)
+def segments(instance_id: InstanceId = None) -> PythonExecutionResult:
+    """List memory segments with permissions."""
+
+    return _run_structured(_SEGMENTS_CODE, instance_id)
 
 
 @tool(title="Search IDA API reference", read_only=True)
