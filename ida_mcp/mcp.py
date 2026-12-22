@@ -806,18 +806,8 @@ async def execute_python(
     ] = None,
     timeout: Annotated[
         float,
-        (
-            "Python execution timeout in seconds. This does not include the separate "
-            "initial autoanalysis wait."
-        ),
+        "Python execution timeout in seconds.",
     ] = EXECUTE_TIMEOUT_SECONDS,
-    wait_for_analysis: Annotated[
-        bool,
-        (
-            "Wait for pending IDA auto-analysis before running the code. Set false to "
-            "run against a partially analyzed database, e.g. while analysis is paused."
-        ),
-    ] = True,
 ) -> PythonExecutionResult:
     """Run Python (IDAPython and the ida-domain API) against the binary open in IDA:
     decompile a function to Hex-Rays pseudocode, disassemble (disasm) instructions,
@@ -838,14 +828,10 @@ async def execute_python(
     cancel_requested = threading.Event()
 
     def execute() -> PythonExecutionResult:
-        if wait_for_analysis:
-            DATABASE_MANAGER.ensure_autoanalysis(
-                target_id,
-                operation_id=operation_id,
-            )
-        # Analysis and execution are separate HTTP operations. Cancellation may
-        # race successful analysis completion, so do not start user code after
-        # the encompassing MCP request has been cancelled.
+        # Runs against the current database state without waiting for
+        # auto-analysis; call analysis_wait first when it must be complete.
+        # Do not start user code after the encompassing MCP request has been
+        # cancelled.
         if cancel_requested.is_set():
             raise DatabaseSelectionError("operation cancelled")
         return DATABASE_MANAGER.execute_python(
